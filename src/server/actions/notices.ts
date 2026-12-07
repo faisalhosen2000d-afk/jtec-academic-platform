@@ -92,6 +92,11 @@ export async function publishNotice(
         ? attachmentEntry
         : null;
 
+    const preuploadedFilePath = nullableValue(formData.get("preuploaded_file_path"));
+    const preuploadedFileType =
+      nullableValue(formData.get("preuploaded_file_type")) || "application/octet-stream";
+    const preuploadedFileSize = Number(formData.get("preuploaded_file_size") ?? 0);
+
     if (!title) return { success: false, error: "Notice title is required." };
     if (title.length > 300) return { success: false, error: "Notice title is too long." };
     if (!content) return { success: false, error: "Notice content is required." };
@@ -328,7 +333,27 @@ export async function publishNotice(
       };
     }
 
-    if (attachment) {
+    if (preuploadedFilePath && !attachment) {
+      const serviceSupabase = createServiceRoleClient();
+      const { error: preInsertError } = await serviceSupabase
+        .from("notice_attachments")
+        .insert({
+          notice_id: notice.id,
+          file_path: preuploadedFilePath,
+          file_type: preuploadedFileType,
+          file_size_bytes: Number.isFinite(preuploadedFileSize) && preuploadedFileSize > 0 ? preuploadedFileSize : 0,
+        });
+
+      if (preInsertError) {
+        console.error("Preuploaded notice attachment metadata error:", preInsertError);
+        await removeMaterialObject(serviceSupabase, preuploadedFilePath, "notice-attachments");
+        await serviceSupabase.from("notices").delete().eq("id", notice.id);
+        return {
+          success: false,
+          error: "Notice attachment could not be saved. The notice was not published.",
+        };
+      }
+    } else if (attachment) {
       const serviceSupabase = createServiceRoleClient();
       const safeFileName = attachment.name
         .trim()
