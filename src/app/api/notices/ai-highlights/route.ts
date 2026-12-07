@@ -99,7 +99,7 @@ Keep it under 130 words and strictly factual.`;
     }
 
     parts.push({ text: `${contextText}\n\n${instruction}` });
-    const reply = await callGemini(parts);
+    const reply = await callGemini(parts, { timeoutMs: attachedCount > 0 ? 42000 : 16000 });
 
     return NextResponse.json({
       success: true,

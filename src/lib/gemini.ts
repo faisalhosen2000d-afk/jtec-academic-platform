@@ -2,26 +2,35 @@ export type GeminiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
 
-const MODEL_CANDIDATES = [
-  "gemini-2.5-flash-lite",
+export type AiWorkloadTier =
+  | "light_text"
+  | "heavy_text"
+  | "light_vision"
+  | "heavy_multimodal";
+
+const HEAVY_VISION_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-4-hydrogen",
+  "gemini-flash-latest",
+  "gemini-3.5-flash-lite",
+] as const;
+
+const LIGHT_VISION_MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.8-flash",
+  "gemini-4-hydrogen",
   "gemini-flash-latest",
 ] as const;
 
-const GROQ_MODELS = [
-  "openai/gpt-oss-20b",
-  "openai/gpt-oss-120b",
-] as const;
+const GROQ_LIGHT_MODELS = ["openai/gpt-oss-20b"] as const;
+const GROQ_HEAVY_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] as const;
 
-const GITHUB_MODELS = [
-  "openai/gpt-4.1-mini",
-  "openai/gpt-4o-mini",
-] as const;
+const GITHUB_HEAVY_MODELS = ["openai/gpt-4.1-mini", "openai/gpt-4o-mini"] as const;
+const GITHUB_LIGHT_MODELS = ["openai/gpt-4o-mini", "openai/gpt-4.1-mini"] as const;
 
 const OPENROUTER_MODELS = [
-  "openrouter/free",
   "google/gemma-3-27b-it:free",
+  "openrouter/free",
 ] as const;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -64,8 +73,9 @@ function cleanJsonString(raw: string): string {
   return trimmed;
 }
 
-async function callGroqText(
+async function callGroqModels(
   promptText: string,
+  models: readonly string[],
   options?: { jsonMode?: boolean; timeoutMs?: number }
 ): Promise<{ text: string | null; error?: string }> {
   const groqKeys = getKeys(process.env.GROQ_API_KEYS, process.env.GROQ_API_KEY);
@@ -74,9 +84,7 @@ async function callGroqText(
   const startIdx = Math.floor(Math.random() * groqKeys.length);
   let lastErr = "";
 
-  for (let m = 0; m < GROQ_MODELS.length; m++) {
-    const model = GROQ_MODELS[m];
-    if (!model) continue;
+  for (const model of models) {
     for (let k = 0; k < Math.min(groqKeys.length, 2); k++) {
       const apiKey = groqKeys[(startIdx + k) % groqKeys.length];
       if (!apiKey) continue;
@@ -87,7 +95,7 @@ async function callGroqText(
             Authorization: `Bearer ${apiKey}`,
             "Content-Type": "application/json",
           },
-          signal: AbortSignal.timeout(Math.min(options?.timeoutMs ?? 12000, 14000)),
+          signal: AbortSignal.timeout(Math.min(options?.timeoutMs ?? 14000, 18000)),
           body: JSON.stringify({
             model,
             temperature: 0.25,
@@ -124,8 +132,9 @@ async function callGroqText(
   return { text: null, error: lastErr };
 }
 
-async function callGitHubModelsText(
+async function callGitHubModels(
   promptText: string,
+  models: readonly string[],
   options?: { jsonMode?: boolean; timeoutMs?: number }
 ): Promise<{ text: string | null; error?: string }> {
   const ghKeys = getKeys(process.env.GITHUB_MODELS_TOKENS, process.env.GITHUB_MODELS_TOKEN);
@@ -134,9 +143,7 @@ async function callGitHubModelsText(
   const startIdx = Math.floor(Math.random() * ghKeys.length);
   let lastErr = "";
 
-  for (let m = 0; m < GITHUB_MODELS.length; m++) {
-    const model = GITHUB_MODELS[m];
-    if (!model) continue;
+  for (const model of models) {
     for (let k = 0; k < Math.min(ghKeys.length, 2); k++) {
       const token = ghKeys[(startIdx + k) % ghKeys.length];
       if (!token) continue;
@@ -148,11 +155,11 @@ async function callGitHubModelsText(
             Accept: "application/vnd.github+json",
             "Content-Type": "application/json",
           },
-          signal: AbortSignal.timeout(Math.min(options?.timeoutMs ?? 12000, 14000)),
+          signal: AbortSignal.timeout(Math.min(options?.timeoutMs ?? 15000, 18000)),
           body: JSON.stringify({
             model,
             temperature: 0.25,
-            max_tokens: 3000,
+            max_tokens: 3500,
             messages: [
               ...(options?.jsonMode
                 ? [{ role: "system", content: "Return ONLY valid JSON. No markdown, no extra text." }]
@@ -184,7 +191,7 @@ async function callGitHubModelsText(
   return { text: null, error: lastErr };
 }
 
-async function callOpenRouterText(
+async function callOpenRouterModels(
   promptText: string,
   options?: { jsonMode?: boolean; timeoutMs?: number }
 ): Promise<{ text: string | null; error?: string }> {
@@ -194,9 +201,7 @@ async function callOpenRouterText(
   const startIdx = Math.floor(Math.random() * orKeys.length);
   let lastErr = "";
 
-  for (let m = 0; m < OPENROUTER_MODELS.length; m++) {
-    const model = OPENROUTER_MODELS[m];
-    if (!model) continue;
+  for (const model of OPENROUTER_MODELS) {
     for (let k = 0; k < Math.min(orKeys.length, 2); k++) {
       const apiKey = orKeys[(startIdx + k) % orKeys.length];
       if (!apiKey) continue;
@@ -209,7 +214,7 @@ async function callOpenRouterText(
             "HTTP-Referer": "https://jtec-academic-platform.vercel.app",
             "X-Title": "JTEC Academic Platform",
           },
-          signal: AbortSignal.timeout(Math.min(options?.timeoutMs ?? 12000, 14000)),
+          signal: AbortSignal.timeout(Math.min(options?.timeoutMs ?? 14000, 18000)),
           body: JSON.stringify({
             model,
             temperature: 0.25,
@@ -245,29 +250,62 @@ async function callOpenRouterText(
   return { text: null, error: lastErr };
 }
 
+function classifyWorkload(
+  parts: GeminiPart[],
+  options?: { jsonMode?: boolean; workload?: AiWorkloadTier }
+): AiWorkloadTier {
+  if (options?.workload) return options.workload;
+
+  const binaryParts = parts.filter(
+    (p): p is { inlineData: { mimeType: string; data: string } } => "inlineData" in p
+  );
+
+  if (binaryParts.length > 0) {
+    const approxBytes = binaryParts.reduce(
+      (sum, p) => sum + Math.floor(p.inlineData.data.length * 0.75),
+      0
+    );
+    return approxBytes >= 900 * 1024 || binaryParts.length > 1
+      ? "heavy_multimodal"
+      : "light_vision";
+  }
+
+  const textLength = parts.reduce(
+    (sum, p) => sum + ("text" in p ? p.text.length : 0),
+    0
+  );
+
+  return options?.jsonMode || textLength >= 1600 ? "heavy_text" : "light_text";
+}
+
 export async function callGemini(
   parts: GeminiPart[],
-  options?: { jsonMode?: boolean; timeoutMs?: number }
+  options?: { jsonMode?: boolean; timeoutMs?: number; workload?: AiWorkloadTier }
 ): Promise<string> {
-  const hasBinary = parts.some((p) => "inlineData" in p);
+  const tier = classifyWorkload(parts, options);
   const fallbackErrors: string[] = [];
 
-  if (!hasBinary) {
+  if (tier === "light_text" || tier === "heavy_text") {
     const combinedText = parts
       .map((p) => ("text" in p ? p.text : ""))
       .filter(Boolean)
       .join("\n\n");
 
-    const providers = [callGroqText, callGitHubModelsText, callOpenRouterText];
-    const startProvider = Math.floor(Math.random() * 2);
-    const ordered = [
-      providers[startProvider]!,
-      providers[1 - startProvider]!,
-      providers[2]!,
-    ];
+    const textPipeline =
+      tier === "heavy_text"
+        ? [
+            () => callGroqModels(combinedText, GROQ_HEAVY_MODELS, options),
+            () => callGitHubModels(combinedText, GITHUB_HEAVY_MODELS, options),
+            () => callOpenRouterModels(combinedText, options),
+          ]
+        : [
+            () => callGroqModels(combinedText, GROQ_LIGHT_MODELS, options),
+            () => callOpenRouterModels(combinedText, options),
+            () => callGitHubModels(combinedText, GITHUB_LIGHT_MODELS, options),
+          ];
 
-    for (const provider of ordered) {
-      const res = await provider(combinedText, options);
+    for (const runStep of textPipeline) {
+      const res = await runStep();
       if (res.text) return res.text;
       if (res.error) fallbackErrors.push(res.error);
     }
@@ -278,14 +316,25 @@ export async function callGemini(
     throw new Error(fallbackErrors.join(" | ") || "AI API key is not configured on the server.");
   }
 
-  let lastError = "AI service is temporarily unavailable.";
-  const startKeyIdx = Math.floor(Math.random() * keys.length);
-  const perAttemptMs = Math.min(options?.timeoutMs ?? 12000, 18000);
-  const deadline = Date.now() + 42000;
-  const maxKeysPerModel = Math.min(keys.length, 2);
+  const candidateModels =
+    tier === "heavy_multimodal" || tier === "heavy_text"
+      ? HEAVY_VISION_MODELS
+      : LIGHT_VISION_MODELS;
 
-  for (let m = 0; m < MODEL_CANDIDATES.length; m++) {
-    const model = MODEL_CANDIDATES[m];
+  const defaultPerAttempt =
+    tier === "heavy_multimodal"
+      ? 42000
+      : tier === "light_vision"
+        ? 22000
+        : 15000;
+
+  const perAttemptMs = Math.min(options?.timeoutMs ?? defaultPerAttempt, 45000);
+  const deadline = Date.now() + (tier === "heavy_multimodal" ? 54000 : 42000);
+  const maxKeysPerModel = Math.min(keys.length, 2);
+  const startKeyIdx = Math.floor(Math.random() * keys.length);
+  let lastError = "AI service is temporarily unavailable.";
+
+  for (const model of candidateModels) {
     for (let k = 0; k < maxKeysPerModel; k++) {
       const remainingMs = deadline - Date.now();
       if (remainingMs < 3500) {
@@ -308,9 +357,8 @@ export async function callGemini(
             body: JSON.stringify({
               contents: [{ parts }],
               generationConfig: {
-                temperature: 0.35,
+                temperature: 0.3,
                 ...(options?.jsonMode ? { responseMimeType: "application/json" } : {}),
-                ...(model?.startsWith("gemini-2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
               },
             }),
           }
