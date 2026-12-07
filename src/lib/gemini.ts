@@ -9,16 +9,14 @@ export type AiWorkloadTier =
   | "heavy_multimodal";
 
 const HEAVY_VISION_MODELS = [
-  "gemini-3.8-flash",
-  "gemini-4-hydrogen",
+  "gemini-2.5-flash",
   "gemini-flash-latest",
-  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash-lite",
 ] as const;
 
 const LIGHT_VISION_MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-3.8-flash",
-  "gemini-4-hydrogen",
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
   "gemini-flash-latest",
 ] as const;
 
@@ -359,6 +357,12 @@ export async function callGemini(
               generationConfig: {
                 temperature: 0.3,
                 ...(options?.jsonMode ? { responseMimeType: "application/json" } : {}),
+                ...(tier === "heavy_multimodal" || tier === "light_vision"
+                  ? { mediaResolution: "MEDIA_RESOLUTION_LOW" }
+                  : {}),
+                ...(model.startsWith("gemini-2.5") || model === "gemini-flash-latest"
+                  ? { thinkingConfig: { thinkingBudget: 0 } }
+                  : {}),
               },
             }),
           }

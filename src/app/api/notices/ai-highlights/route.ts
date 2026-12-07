@@ -56,7 +56,6 @@ export async function POST(request: Request) {
     let attachedCount = 0;
 
     if (attachments && attachments.length > 0) {
-      
       for (const att of attachments.slice(0, 2)) {
         const ft = (att.file_type || "").toLowerCase();
         const isSupported = ft.includes("pdf") || ft.startsWith("image/");
@@ -64,7 +63,7 @@ export async function POST(request: Request) {
 
         const buf = await downloadMaterialBuffer(serviceSupabase, att.file_path, "notice-attachments");
         if (!buf) continue;
-        
+
         const mime = ft.includes("pdf") ? "application/pdf" : ft;
         parts.push({ inlineData: { mimeType: mime, data: buf.toString("base64") } });
         attachedCount++;
@@ -78,11 +77,12 @@ Content: ${notice.content || "(See attached file)"}${attachedCount > 0 ? `\n(${a
 
     let instruction = "";
     if (mode === "bn") {
-      instruction = `নিচের নিয়ম মেনে সহজ বাংলায় (Bengali script) এই অফিশিয়াল নোটিশটির মূল পয়েন্টগুলো ৩–৫টি বুলেট পয়েন্টে লিখো:
-- কাদের জন্য প্রযোজ্য (ব্যাচ/ডিপার্টমেন্ট/লেভেল-টার্ম)
-- গুরুত্বপূর্ণ তারিখ ও সময়সীমা (Deadline)
-- শিক্ষার্থীদের করণীয় বা ফি/ডকুমেন্ট সংক্রান্ত তথ্য (যদি থাকে)
-গুরুত্বপূর্ণ: একই শব্দে বাংলা ও ইংরেজি অক্ষর মেশাবে না। ১৫০ শব্দের মধ্যে সংক্ষেপে লিখো।`;
+      instruction =
+        "\u09A8\u09BF\u099A\u09C7\u09B0 \u09A8\u09BF\u09DF\u09AE \u09AE\u09C7\u09A8\u09C7 \u09B8\u09B9\u099C \u09AC\u09BE\u0982\u09B2\u09BE\u09DF (Bengali script) \u098F\u0987 \u0985\u09AB\u09BF\u09B6\u09BF\u09DF\u09BE\u09B2 \u09A8\u09CB\u099F\u09BF\u09B6\u099F\u09BF\u09B0 \u09AE\u09C2\u09B2 \u09AA\u09DF\u09C7\u09A8\u09CD\u099F\u0997\u09C1\u09B2\u09CB \u09E9\u2013\u09EB\u099F\u09BF \u09AC\u09C1\u09B2\u09C7\u099F \u09AA\u09DF\u09C7\u09A8\u09CD\u099F\u09C7 \u09B2\u09BF\u0996\u09CB:\n" +
+        "- \u0995\u09BE\u09A6\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u09AA\u09CD\u09B0\u09AF\u09CB\u099C\u09CD\u09AF (\u09AC\u09CD\u09AF\u09BE\u099A/\u09A1\u09BF\u09AA\u09BE\u09B0\u09CD\u099F\u09AE\u09C7\u09A8\u09CD\u099F/\u09B2\u09C7\u09AD\u09C7\u09B2-\u099F\u09BE\u09B0\u09CD\u09AE)\n" +
+        "- \u0997\u09C1\u09B0\u09C1\u09A4\u09CD\u09AC\u09AA\u09C2\u09B0\u09CD\u09A3 \u09A4\u09BE\u09B0\u09BF\u0996 \u0993 \u09B8\u09AE\u09DF\u09B8\u09C0\u09AE\u09BE (Deadline)\n" +
+        "- \u09B6\u09BF\u0995\u09CD\u09B7\u09BE\u09B0\u09CD\u09A5\u09C0\u09A6\u09C7\u09B0 \u0995\u09B0\u09A3\u09C0\u09DF \u09AC\u09BE \u09AB\u09BF/\u09A1\u0995\u09C1\u09AE\u09C7\u09A8\u09CD\u099F \u09B8\u0982\u0995\u09CD\u09B0\u09BE\u09A8\u09CD\u09A4 \u09A4\u09A5\u09CD\u09AF (\u09AF\u09A6\u09BF \u09A5\u09BE\u0995\u09C7)\n" +
+        "\u0997\u09C1\u09B0\u09C1\u09A4\u09CD\u09AC\u09AA\u09C2\u09B0\u09CD\u09A3: \u098F\u0995\u0987 \u09B6\u09AC\u09CD\u09A6\u09C7 \u09AC\u09BE\u0982\u09B2\u09BE \u0993 \u0987\u0982\u09B0\u09C7\u099C\u09BF \u0985\u0995\u09CD\u09B7\u09B0 \u09AE\u09C7\u09B6\u09BE\u09AC\u09C7 \u09A8\u09BE\u0964 \u09E7\u09EB\u09E6 \u09B6\u09AC\u09CD\u09A6\u09C7\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA\u09C7 \u09B2\u09BF\u0996\u09CB\u0964";
     } else if (mode === "ask") {
       const q = String(body.question || "").trim();
       if (!q) {
@@ -99,7 +99,10 @@ Keep it under 130 words and strictly factual.`;
     }
 
     parts.push({ text: `${contextText}\n\n${instruction}` });
-    const reply = await callGemini(parts, { timeoutMs: attachedCount > 0 ? 42000 : 16000 });
+    const reply = await callGemini(parts, {
+      timeoutMs: attachedCount > 0 ? 42000 : 16000,
+      workload: attachedCount > 0 ? "heavy_multimodal" : undefined,
+    });
 
     return NextResponse.json({
       success: true,
