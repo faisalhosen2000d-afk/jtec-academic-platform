@@ -108,7 +108,7 @@ export async function POST(request: Request) {
         if (!buf) continue;
 
         if (isPdf) {
-          const textFromPdf = extractTextFromPdfBuffer(buf, 14000);
+          const textFromPdf = extractTextFromPdfBuffer(buf, 6500);
           if (textFromPdf.length >= 120) {
             extractedPdfTexts.push(textFromPdf);
             attachedCount++;
@@ -154,11 +154,10 @@ Content: ${notice.content || "(See attached file)"}${
       instruction = `Student Question: ${q}
 Answer directly and accurately based ONLY on the notice content and attachments above. Reply in the same language the student asked (Bengali script or English). Keep it under 120 words.`;
     } else {
-      instruction = `Extract the Key Highlights of this official notice in 3-5 concise bullet points in clear English:
-- Target Audience (Batch / Department / Level-Term, if mentioned)
-- Important Dates & Deadlines
-- Required Student Actions / Fees / Documents (if mentioned)
-Keep it under 130 words and strictly factual.`;
+      instruction = `Summarize the Key Highlights of this notice and any attached PDF/image in 3-5 concise bullet points in clear English:
+- If it is an administrative/exam notice: state Target Audience, Important Dates/Deadlines, and Required Student Actions/Fees.
+- If the attachment is a study note, syllabus, or academic document: summarize its core subject and main topics covered.
+Keep it under 140 words and strictly factual.`;
     }
 
     parts.push({ text: `${contextText}\n\n${instruction}` });

@@ -8,16 +8,12 @@ export type AiWorkloadTier =
   | "light_vision"
   | "heavy_multimodal";
 
-const HEAVY_VISION_MODELS = [
-  "gemini-2.5-flash",
+const FALLBACK_GEMINI_MODELS = [
   "gemini-flash-latest",
-  "gemini-2.5-flash-lite",
-] as const;
-
-const LIGHT_VISION_MODELS = [
-  "gemini-2.5-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-flash-latest",
+  "gemini-flash-lite-latest",
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+  
 ] as const;
 
 const GROQ_LIGHT_MODELS = ["openai/gpt-oss-20b"] as const;
@@ -27,11 +23,13 @@ const GITHUB_HEAVY_MODELS = ["openai/gpt-4.1-mini", "openai/gpt-4o-mini"] as con
 const GITHUB_LIGHT_MODELS = ["openai/gpt-4o-mini", "openai/gpt-4.1-mini"] as const;
 
 const OPENROUTER_MODELS = [
-  "google/gemma-3-27b-it:free",
+  
   "openrouter/free",
 ] as const;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+let discoveredGeminiCache: { models: string[]; expiresAt: number } | null = null;
 
 export function getGeminiApiKeys(): string[] {
   const multi = (process.env.GEMINI_API_KEYS || "")
@@ -51,6 +49,74 @@ function getKeys(envMulti: string | undefined, envSingle: string | undefined): s
   const single = (envSingle || "").trim();
   const all = single ? [...multi, single] : multi;
   return Array.from(new Set(all));
+}
+
+async function getLiveGeminiModels(apiKey: string, preferLite: boolean): Promise<string[]> {
+  if (discoveredGeminiCache && Date.now() < discoveredGeminiCache.expiresAt) {
+    const cached = discoveredGeminiCache.models;
+    if (preferLite) {
+      const liteFirst = [
+        ...cached.filter((m) => m.includes("lite")),
+        ...cached.filter((m) => !m.includes("lite")),
+      ];
+      return liteFirst;
+    }
+    return cached;
+  }
+
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+      headers: { "x-goog-api-key": apiKey },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const flashModels = (data.models ?? [])
+        .filter(
+          (m) =>
+            m.supportedGenerationMethods?.includes("generateContent") &&
+            typeof m.name === "string" &&
+            m.name.includes("flash") &&
+            !m.name.includes("tts") &&
+            !m.name.includes("image") &&
+            !m.name.includes("audio") && !m.name.includes("2.5") && !m.name.includes("2.0")
+        )
+        .map((m) => m.name!.replace(/^models\//, ""));
+
+      if (flashModels.length > 0) {
+        const sorted = Array.from(new Set(flashModels)).sort((a, b) => {
+          const score = (name: string) => {
+            if (name === "gemini-flash-latest") return 95;
+            if (name.includes("3.5-flash") && !name.includes("lite")) return 100;
+            if (name.includes("3.0-flash") || name.includes("3-flash")) return 90;
+            if (name.includes("flash") && !name.includes("lite")) return 80;
+            if (name.includes("lite")) return 70;
+            return 50;
+          };
+          return score(b) - score(a);
+        });
+
+        discoveredGeminiCache = {
+          models: sorted,
+          expiresAt: Date.now() + 30 * 60 * 1000,
+        };
+
+        if (preferLite) {
+          return [
+            ...sorted.filter((m) => m.includes("lite")),
+            ...sorted.filter((m) => !m.includes("lite")),
+          ];
+        }
+        return sorted;
+      }
+    }
+  } catch {
+    // Fall back to default candidates
+  }
+
+  return [...FALLBACK_GEMINI_MODELS];
 }
 
 function cleanJsonString(raw: string): string {
@@ -314,25 +380,23 @@ export async function callGemini(
     throw new Error(fallbackErrors.join(" | ") || "AI API key is not configured on the server.");
   }
 
-  const candidateModels =
-    tier === "heavy_multimodal" || tier === "heavy_text"
-      ? HEAVY_VISION_MODELS
-      : LIGHT_VISION_MODELS;
+  const startKeyIdx = Math.floor(Math.random() * keys.length);
+  const primaryKey = keys[startKeyIdx]!;
+  const candidateModels = await getLiveGeminiModels(primaryKey, tier === "light_vision");
 
   const defaultPerAttempt =
     tier === "heavy_multimodal"
-      ? 42000
+      ? 35000
       : tier === "light_vision"
         ? 22000
         : 15000;
 
-  const perAttemptMs = Math.min(options?.timeoutMs ?? defaultPerAttempt, 45000);
-  const deadline = Date.now() + (tier === "heavy_multimodal" ? 54000 : 42000);
+  const perAttemptMs = Math.min(options?.timeoutMs ?? defaultPerAttempt, 40000);
+  const deadline = Date.now() + (tier === "heavy_multimodal" ? 52000 : 40000);
   const maxKeysPerModel = Math.min(keys.length, 2);
-  const startKeyIdx = Math.floor(Math.random() * keys.length);
   let lastError = "AI service is temporarily unavailable.";
 
-  for (const model of candidateModels) {
+  for (const model of candidateModels.slice(0, 4)) {
     for (let k = 0; k < maxKeysPerModel; k++) {
       const remainingMs = deadline - Date.now();
       if (remainingMs < 3500) {
@@ -357,12 +421,6 @@ export async function callGemini(
               generationConfig: {
                 temperature: 0.3,
                 ...(options?.jsonMode ? { responseMimeType: "application/json" } : {}),
-                ...(tier === "heavy_multimodal" || tier === "light_vision"
-                  ? { mediaResolution: "MEDIA_RESOLUTION_LOW" }
-                  : {}),
-                ...(model.startsWith("gemini-2.5") || model === "gemini-flash-latest"
-                  ? { thinkingConfig: { thinkingBudget: 0 } }
-                  : {}),
               },
             }),
           }
@@ -375,6 +433,7 @@ export async function callGemini(
         }
 
         if (response.status === 404) {
+          discoveredGeminiCache = null;
           lastError = `Gemini(${model} 404)`;
           break;
         }
