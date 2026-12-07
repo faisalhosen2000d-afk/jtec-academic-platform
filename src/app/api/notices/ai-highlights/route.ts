@@ -3,9 +3,13 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createServiceRoleClient } from "@/lib/supabase/service-role";
 import { downloadMaterialBuffer } from "@/lib/material-storage";
+import { extractTextFromPdfBuffer } from "@/lib/pdf-text-extract";
 import { callGemini, type GeminiPart } from "@/lib/gemini";
 
 export const maxDuration = 60;
+
+const hotSummaryCache = new Map<string, { reply: string; expiresAt: number }>();
+const HOT_CACHE_TTL_MS = 30 * 60 * 1000;
 
 export async function POST(request: Request) {
   try {
@@ -18,7 +22,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: "Authentication is required." }, { status: 401 });
     }
 
-    const rl = await checkRateLimit({ key: `ai-highlights:${user.id}`, limit: 10, windowSeconds: 60 });
+    const rl = await checkRateLimit({ key: `ai-highlights:${user.id}`, limit: 15, windowSeconds: 60 });
     if (!rl.allowed) {
       return rateLimitExceededResponse(rl.retryAfterSeconds);
     }
@@ -47,33 +51,92 @@ export async function POST(request: Request) {
     }
 
     const serviceSupabase = createServiceRoleClient();
+
+    // 1. Shared cache check for "en" and "bn" so 500 students share 1 AI generation
+    if (mode === "en" || mode === "bn") {
+      const cacheKey = `${noticeId}:${mode}`;
+      const hotHit = hotSummaryCache.get(cacheKey);
+      if (hotHit && Date.now() < hotHit.expiresAt) {
+        return NextResponse.json({
+          success: true,
+          reply: hotHit.reply,
+          cached: true,
+        });
+      }
+
+      const dbCol = mode === "bn" ? "ai_summary_bn" : "ai_summary_en";
+      const { data: cachedRow, error: cacheColErr } = await serviceSupabase
+        .from("notices")
+        .select(dbCol)
+        .eq("id", noticeId)
+        .maybeSingle();
+
+      if (!cacheColErr && cachedRow) {
+        const storedText = (cachedRow as unknown as Record<string, unknown>)[dbCol];
+        if (typeof storedText === "string" && storedText.trim().length > 0) {
+          hotSummaryCache.set(cacheKey, {
+            reply: storedText,
+            expiresAt: Date.now() + HOT_CACHE_TTL_MS,
+          });
+          return NextResponse.json({
+            success: true,
+            reply: storedText,
+            cached: true,
+          });
+        }
+      }
+    }
+
     const { data: attachments } = await serviceSupabase
       .from("notice_attachments")
       .select("file_path, file_type, file_size_bytes")
       .eq("notice_id", noticeId);
 
     const parts: GeminiPart[] = [];
+    const extractedPdfTexts: string[] = [];
     let attachedCount = 0;
+    let binaryAttachedCount = 0;
 
     if (attachments && attachments.length > 0) {
       for (const att of attachments.slice(0, 2)) {
         const ft = (att.file_type || "").toLowerCase();
-        const isSupported = ft.includes("pdf") || ft.startsWith("image/");
-        if (!isSupported || att.file_size_bytes > 4 * 1024 * 1024) continue;
+        const isPdf = ft.includes("pdf");
+        const isImage = ft.startsWith("image/");
+        if ((!isPdf && !isImage) || att.file_size_bytes > 6 * 1024 * 1024) continue;
 
         const buf = await downloadMaterialBuffer(serviceSupabase, att.file_path, "notice-attachments");
         if (!buf) continue;
 
-        const mime = ft.includes("pdf") ? "application/pdf" : ft;
-        parts.push({ inlineData: { mimeType: mime, data: buf.toString("base64") } });
-        attachedCount++;
+        if (isPdf) {
+          const textFromPdf = extractTextFromPdfBuffer(buf, 14000);
+          if (textFromPdf.length >= 120) {
+            extractedPdfTexts.push(textFromPdf);
+            attachedCount++;
+            continue;
+          }
+        }
+
+        // Only send raw binary to Gemini Vision if PDF is a scanned image or file is an image (< 4MB)
+        if (buf.length <= 4 * 1024 * 1024) {
+          const mime = isPdf ? "application/pdf" : ft;
+          parts.push({ inlineData: { mimeType: mime, data: buf.toString("base64") } });
+          attachedCount++;
+          binaryAttachedCount++;
+        }
       }
     }
+
+    const pdfSection =
+      extractedPdfTexts.length > 0
+        ? `\n\nExtracted Attachment Text:\n${extractedPdfTexts.join("\n---\n")}`
+        : "";
 
     const contextText = `Official Notice for JTEC (Jhenaidah Textile Engineering College, affiliated with BUTEX):
 Title: ${notice.title}
 Published: ${notice.created_at}
-Content: ${notice.content || "(See attached file)"}${attachedCount > 0 ? `\n(${attachedCount} attachment(s) provided above)` : ""}`;
+Content: ${notice.content || "(See attached file)"}${
+      binaryAttachedCount > 0 ? `\n(${binaryAttachedCount} scanned attachment(s) provided above)` : ""
+    }${pdfSection}`;
 
     let instruction = "";
     if (mode === "bn") {
@@ -100,13 +163,27 @@ Keep it under 130 words and strictly factual.`;
 
     parts.push({ text: `${contextText}\n\n${instruction}` });
     const reply = await callGemini(parts, {
-      timeoutMs: attachedCount > 0 ? 42000 : 16000,
-      workload: attachedCount > 0 ? "heavy_multimodal" : undefined,
+      timeoutMs: binaryAttachedCount > 0 ? 38000 : 16000,
     });
+
+    const cleanReply = reply.trim();
+
+    if ((mode === "en" || mode === "bn") && cleanReply.length > 0) {
+      hotSummaryCache.set(`${noticeId}:${mode}`, {
+        reply: cleanReply,
+        expiresAt: Date.now() + HOT_CACHE_TTL_MS,
+      });
+
+      const dbCol = mode === "bn" ? "ai_summary_bn" : "ai_summary_en";
+      await serviceSupabase
+        .from("notices")
+        .update({ [dbCol]: cleanReply } as Record<string, unknown>)
+        .eq("id", noticeId);
+    }
 
     return NextResponse.json({
       success: true,
-      reply: reply.trim(),
+      reply: cleanReply,
       readAttachments: attachedCount,
     });
   } catch (err) {
